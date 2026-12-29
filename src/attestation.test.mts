@@ -1,20 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { ExecOutput } from '@actions/exec'
 import {
   FIRST_ATTESTED_VERSION,
+  VerificationError,
   classifyGhFailure,
   explainUnverifiable,
   isMissingExecutable,
-  type execFunction,
   verifyFile,
 } from './attestation.ts'
-import type { ExecOptions, ExecOutput } from '@actions/exec'
-
-const ASSET = 'editorconfig-checker-linux-amd64.tar.gz'
-
-function attestation(subjects: unknown[]) {
-  return JSON.stringify({ verificationResult: { statement: { subject: subjects } } })
-}
+import type { ExecFunction, VerifyAssetOptions } from './attestation.ts'
 
 test('classifyGhFailure separates unverifiable from failed', () => {
   const cases: [string, string][] = [
@@ -52,38 +47,64 @@ test('isMissingExecutable recognises a missing gh, not other errors', () => {
   assert.equal(isMissingExecutable(undefined), false)
 })
 
-function getMockedExecOutput(stderr: string, stdout = '', rc = 0): GetExecOutputFn {
-  return async (
-    commandLine: string,
-    args?: string[],
-    options?: ExecOptions
-  ): Promise<ExecOutput> => {
-    return {
-      exitCode: rc,
-      stdout: stdout,
-      stderr: stderr
-    };
-  };
+function mockExec(output: Partial<ExecOutput>): ExecFunction {
+  return async () => ({ exitCode: 0, stdout: '', stderr: '', ...output })
 }
 
-test('verifyFile behaviour against gh release verify-asset output', () => {
-  const cases: [name: string, stderr: string, result: string][] = [
-    ['tampered archive', 'attestation for v4.0.1 does not contain subject sha256:34a6251a…', 'throws'],
-    ['unattested tag', 'no attestations found for tag v3.8.0 (sha1:6fa65399…)', 'no-attestation'],
-    ['bad tag', 'release not found', 'throws'],
-    ['gh too old', 'unknown command "verify-asset" for "gh release"', 'gh-unavailable']
-  ]
-  const options = {tag: 'n/a', repository: 'n/a', githubToken: 'n/a', archivePath: 'n/a'}
+const OPTIONS: VerifyAssetOptions = {
+  tag: 'v4.0.1',
+  archivePath: '/tmp/archive.tar.gz',
+  repository: 'editorconfig-checker/editorconfig-checker',
+  githubToken: 'token',
+  allowUnverified: false,
+}
 
-  for (const [name, stderr, expected] of cases) {
-    test(name, async () => {
-      if( expected == 'throws' ){
-        assert.throws(() => {
-          verifyFile(options, getMockedExecOutput(stderr))
-        })
-      } else {
-        assert.equal(await verifyFile(options, getMockedExecOutput(stderr)), expected)
-      }
+test('verifyFile reports why a release cannot be verified', async (t) => {
+  const cases: [name: string, stderr: string, reason: string][] = [
+    ['unattested tag', 'no attestations found for tag v3.8.0 (sha1:6fa65399)', 'no-attestation'],
+    ['gh too old', 'unknown command "verify-asset" for "gh release"', 'gh-unavailable'],
+  ]
+  for (const [name, stderr, reason] of cases) {
+    await t.test(name, async () => {
+      assert.equal(await verifyFile(OPTIONS, mockExec({ exitCode: 1, stderr })), reason)
     })
   }
+
+  await t.test('gh missing', async () => {
+    const exec: ExecFunction = async () => {
+      throw new Error('Unable to locate executable file: gh')
+    }
+    assert.equal(await verifyFile(OPTIONS, exec), 'gh-unavailable')
+  })
+})
+
+test('verifyFile rejects when verification ran and failed', async (t) => {
+  const cases: [name: string, stderr: string][] = [
+    ['tampered archive', 'attestation for v4.0.1 does not contain subject sha256:34a6251a'],
+    ['bad tag', 'release not found'],
+  ]
+  for (const [name, stderr] of cases) {
+    await t.test(name, async () => {
+      await assert.rejects(verifyFile(OPTIONS, mockExec({ exitCode: 1, stderr })), (error) => {
+        assert.ok(error instanceof VerificationError)
+        assert.ok(error.message.includes(stderr), error.message)
+        return true
+      })
+    })
+  }
+})
+
+test('verifyFile resolves when gh accepts the archive', async () => {
+  const calls: [string, string[] | undefined][] = []
+  const exec: ExecFunction = async (commandLine, args) => {
+    calls.push([commandLine, args])
+    return { exitCode: 0, stdout: 'verified', stderr: '' }
+  }
+  assert.equal(await verifyFile(OPTIONS, exec), 'verified')
+  assert.deepEqual(calls, [
+    [
+      'gh',
+      ['release', 'verify-asset', OPTIONS.tag, OPTIONS.archivePath, '--repo', OPTIONS.repository],
+    ],
+  ])
 })

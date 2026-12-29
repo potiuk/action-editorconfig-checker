@@ -37,7 +37,7 @@ export interface VerifyAssetOptions {
   allowUnverified: boolean
 }
 
-type execFunction = (
+export type ExecFunction = (
   commandLine: string,
   args?: string[],
   options?: ExecOptions
@@ -71,13 +71,13 @@ export async function verifyAsset(options: VerifyAssetOptions) {
   info(`Verified against the ${tag} release attestation`)
 }
 
-export async function verifyFile(options: VerifyAssetOptions, geo: execFunction = getExecOutput) {
+export async function verifyFile(options: VerifyAssetOptions, exec: ExecFunction = getExecOutput) {
   const { tag, repository, githubToken, archivePath } = options
   const args = ['release', 'verify-asset', tag, archivePath, '--repo', repository]
 
   let result
   try {
-    result = await geo('gh', args, {
+    result = await exec('gh', args, {
       ignoreReturnCode: true,
       silent: true,
       env: { ...process.env, GH_TOKEN: githubToken } as Record<string, string>,
